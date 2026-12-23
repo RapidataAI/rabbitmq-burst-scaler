@@ -75,11 +75,13 @@ func (m *ConsumerManager) GetOrCreateConsumer(
 	defer m.mu.Unlock()
 
 	if existing, ok := m.consumers[key]; ok {
-		if existing.IsAlive() {
+		alive := existing.IsAlive()
+		if alive && *existing.cfg == *cfg {
 			return existing, nil
 		}
-		// Goroutine exited (e.g. context cancelled by Close). Evict and recreate.
-		m.logger.Warn("evicting dead consumer", "scaledObject", scaledObjectName, "namespace", namespace)
+		// A dead goroutine or a changed trigger (e.g. a new routing key): evict and recreate.
+		// The source queue keeps its old bindings, so a key change adds one rather than replacing it.
+		m.logger.Warn("replacing consumer", "scaledObject", scaledObjectName, "namespace", namespace, "alive", alive)
 		_ = existing.Close()
 		delete(m.consumers, key)
 	}
