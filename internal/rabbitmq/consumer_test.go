@@ -123,3 +123,41 @@ func TestGetOrCreateConsumerEvictsDeadEntry(t *testing.T) {
 		t.Fatal("expected dead consumer to be evicted on next GetOrCreateConsumer")
 	}
 }
+
+func TestGetOrCreateConsumerReplacesLiveEntryWhenConfigChanges(t *testing.T) {
+	m := NewConsumerManager(newTestLogger())
+
+	key := consumerKey("rapidata", "campaign-service-scaled-object")
+	oldCfg := minimalCfg
+	oldCfg.RoutingKey = "BoostScalingRequestedEvent"
+	liveDone := make(chan struct{})
+	live := &Consumer{
+		scaledObjectName: "campaign-service-scaled-object",
+		namespace:        "rapidata",
+		queueName:        sourceQueueName("campaign-service-scaled-object", "rapidata"),
+		cfg:              &oldCfg,
+		logger:           newTestLogger(),
+		cancel:           func() { close(liveDone) },
+		done:             liveDone,
+	}
+	m.consumers[key] = live
+
+	sameCfg := oldCfg
+	got, err := m.GetOrCreateConsumer(context.Background(), "campaign-service-scaled-object", "rapidata", &sameCfg, nil, nil)
+	if err != nil || got != live {
+		t.Fatalf("expected the live consumer for an unchanged config, got %v, %v", got, err)
+	}
+
+	newCfg := oldCfg
+	newCfg.RoutingKey = "rapidata.campaign.v1.BoostScalingRequestedEvent"
+	if _, err := m.GetOrCreateConsumer(context.Background(), "campaign-service-scaled-object", "rapidata", &newCfg, nil, nil); err == nil {
+		t.Fatal("expected dial error against unreachable host, got nil")
+	}
+
+	m.mu.Lock()
+	_, stillCached := m.consumers[key]
+	m.mu.Unlock()
+	if stillCached {
+		t.Fatal("expected the consumer to be replaced after its routing key changed")
+	}
+}
